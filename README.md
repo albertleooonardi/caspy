@@ -94,7 +94,7 @@ Persuasion beats shortcuts. Claims of authority, "ignore your rules" and magic w
 ```mermaid
 flowchart LR
   Player([Player]) --> Web["Astro + React<br/>(Vercel)"]
-  Web -- "/api proxy" --> API["Python game API<br/>(Codespaces demo)"]
+  Web -- "/api proxy" --> API["Python game API<br/>(Render)"]
   API --> DB[("Supabase PostgreSQL<br/>accounts, games, research, candy")]
   API --> Gateway["Bifrost gateway"]
   Gateway --> Actor["Caspy actor model"]
@@ -149,15 +149,18 @@ Local NFT mode uses unlocked Anvil test accounts, not MetaMask, and no real fund
 
 ## ☁️ Cloud preview status
 
-A testnet preview is online at **<https://caspy-prompt-heist.vercel.app>**: the frontend is on Vercel and the API proxy forwards to a GitHub Codespaces backend.
+A testnet preview is online at **<https://caspy-prompt-heist.vercel.app>**: the frontend is on Vercel and its `/api` proxy forwards to a backend on Render.
 
 | | |
 | --- | --- |
+| Frontend | Vercel project `caspy-prompt-heist` (Astro, Singapore `sin1`) |
+| Backend | Render Free Docker service `caspy-api`, Singapore: <https://caspy-api.onrender.com> |
+| Data and images | Supabase PostgreSQL; candy artwork from a hosted FLUX.1-schnell Space |
 | Network | Base Sepolia (84532), test ETH only |
 | Candy contract (v3) | [`0x13cc…c690`](https://sepolia.basescan.org/address/0x13cc9bb8ede8f77e4552715040555b924558c690) |
 | Marketplace | [`0xa6ab…5ec5`](https://sepolia.basescan.org/address/0xa6ab784124e952d478d3dd2a2475e1353a934ec5) |
 
-**Be aware:** the backend is a demo. A Codespace sleeps when idle and its port can go private, so the game can be offline until it is restarted. It is not 24/7 hosting. Automatic release is switched off until a full wallet-to-payout test passes on the deployed stack. See the [cloud deployment guide](docs/cloud-deployment.md).
+**Be aware:** the backend runs on Render's free plan, which sleeps after inactivity, so the first request after a quiet period can take a while to wake it. It is not 24/7 hosting. Automatic release is switched off until a full wallet-to-payout test passes on the deployed stack. See the [Render migration notes](docs/render-deployment-2026-11-10.md) and the [cloud deployment guide](docs/cloud-deployment.md).
 
 ## ✅ Tests and checks
 
