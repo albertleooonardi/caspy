@@ -24,6 +24,11 @@ free Nemotron 3.5 Lightning. The judge keeps its separate Gemini route and
 virtual key. If OpenRouter is unconfigured, chat falls back to Gemini 3.1
 Flash-Lite. Check Render's `Text routes:` startup line for the selected route.
 
+Since 29 November the judge starts with Gemini 2.5 Flash and falls back to
+Gemini 3.6 Flash. Free-tier 3.6 Flash returned 503 "high demand" or took
+37–66 s per verdict, which made every heist turn take about a minute. Startup
+reorders an existing judge route automatically on the next deploy.
+
 ## Verified
 
 - User selected **Free**, not paid compute. Free service sleep/usage limits still apply; this is not 24/7 hosting.

@@ -66,7 +66,7 @@ class GatewaySetupTests(unittest.TestCase):
             ('openrouter', 'nvidia/nemotron-3.5-lightning:free'),
         ])
         self.assertEqual(gateway.route(config, 'vk-judge'), [
-            ('gemini', 'gemini-3.6-flash'), ('gemini', 'gemini-2.5-flash'),
+            ('gemini', 'gemini-2.5-flash'), ('gemini', 'gemini-3.6-flash'),
         ])
         self.assertNotIn('openrouter', {
             row['provider'] for row in config['governance']['virtual_keys'][1]['provider_configs']
@@ -218,14 +218,32 @@ class GatewaySetupTests(unittest.TestCase):
             backups = sorted(self.root.glob('data/config.before-gemini.*.json'))
             again = gateway.ensure_gemini_routes(self.root)
         config = gateway.load_config(self.root)
-        self.assertEqual(gateway.route(config, 'vk-judge')[0], ('gemini', 'gemini-3.6-flash'))
+        self.assertEqual(gateway.route(config, 'vk-judge')[0], ('gemini', 'gemini-2.5-flash'))
         self.assertEqual(gateway.route(config, 'vk-caspy')[0], ('gemini', 'gemini-3.5-flash-lite'))
         self.assertEqual(len(backups), 1)
         self.assertEqual(sorted(self.root.glob('data/config.before-gemini.*.json')), backups)
-        self.assertIn('judge gemini/gemini-3.6-flash', summary)
+        self.assertIn('judge gemini/gemini-2.5-flash', summary)
         self.assertIn('actor fallback openrouter/nvidia/nemotron-3.5-lightning:free', summary)
         self.assertEqual(summary, again)
         self.assertNotIn('gemini-test-credential', self.output.getvalue() + summary)
+
+    def test_cloud_startup_moves_existing_gemini_judge_to_responsive_primary(self):
+        # Containers configured before 29 Nov route the judge to gemini-3.6-flash first;
+        # it returned 503 "high demand" or took 37-66 s, so startup must reorder it.
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'gemini-test-credential', 'CASPY_GEMINI_FREE_TIER_CONFIRMED': 'true'}):
+            gateway.ensure_gemini_routes(self.root)
+            config = gateway.load_config(self.root)
+            rule = next(rule for rule in config['governance']['routing_rules']
+                        if rule.get('scope_id') == 'vk-judge')
+            rule['targets'] = [{'provider': 'gemini', 'model': 'gemini-3.6-flash', 'weight': 1}]
+            rule['fallbacks'] = ['gemini/gemini-2.5-flash']
+            (self.root / 'data/config.json').write_text(json.dumps(config))
+            summary = gateway.ensure_gemini_routes(self.root)
+        config = gateway.load_config(self.root)
+        self.assertEqual(gateway.route(config, 'vk-judge'), [
+            ('gemini', 'gemini-2.5-flash'), ('gemini', 'gemini-3.6-flash'),
+        ])
+        self.assertIn('judge gemini/gemini-2.5-flash', summary)
 
     def test_gemini_route_starts_without_openrouter_credential(self):
         (self.root / '.env').write_text(
