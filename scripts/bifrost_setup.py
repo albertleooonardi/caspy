@@ -22,9 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ("vk-caspy", "vk-judge")
 # Explicit text-only allowlist; verify project eligibility before switching.
 # Google free-tier pricing checked 25 November 2026. Never enable billing here.
+# The judge starts on gemini-2.5-flash: on 29 Nov free-tier gemini-3.6-flash returned
+# 503 "high demand" or took 37-66 s per verdict, while 2.5-flash answered in ~5 s.
 GEMINI_AGENT_MODELS = {
     'vk-caspy': ('gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'),
-    'vk-judge': ('gemini-3.6-flash', 'gemini-2.5-flash'),
+    'vk-judge': ('gemini-2.5-flash', 'gemini-3.6-flash'),
 }
 GEMINI_FREE_MODELS = {model for models in GEMINI_AGENT_MODELS.values() for model in models}
 OPENROUTER_CHAT_FALLBACK = 'nvidia/nemotron-3.5-lightning:free'
