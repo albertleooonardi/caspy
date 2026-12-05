@@ -1,5 +1,6 @@
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 from pathlib import Path
 import shutil
 import socket
@@ -8,7 +9,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
+import cloud_start
 from hosted_dashboard import CASPY_PORT, GATEWAY_PORT, dashboard_origin, prepare_proxy
 
 
@@ -33,6 +36,37 @@ class Probe(BaseHTTPRequestHandler):
 
 
 class DashboardProxyTests(unittest.TestCase):
+    def test_gateway_exit_is_retried_without_restarting_api_or_proxy(self):
+        api, proxy, failed_gateway, recovered_gateway = (Mock() for _ in range(4))
+        for process in (api, proxy, recovered_gateway):
+            process.poll.return_value = None
+        failed_gateway.poll.return_value = 1
+        handlers = {}
+
+        def recovered(port):
+            self.assertEqual(port, GATEWAY_PORT)
+            handlers[cloud_start.signal.SIGTERM]()
+            return True
+
+        with patch.multiple(cloud_start, environment=Mock(return_value={'PATH': ''}),
+                            dashboard_origin=Mock(return_value=ORIGIN), prepare=Mock(),
+                            server_settings=Mock(return_value={'address': ('0.0.0.0', 8000)}),
+                            prepare_proxy=Mock(return_value=['nginx']),
+                            wait_until_ready=Mock(), healthy=Mock(side_effect=recovered),
+                            signal_child_group=Mock()), \
+             patch.object(cloud_start.signal, 'signal', side_effect=handlers.__setitem__), \
+             patch.object(cloud_start.subprocess, 'run'), \
+             patch.object(cloud_start.subprocess, 'Popen',
+                          side_effect=[api, proxy, failed_gateway, recovered_gateway]) as spawn, \
+             patch.object(cloud_start.time, 'monotonic', side_effect=count(step=20)), \
+             patch.object(cloud_start.time, 'sleep'):
+            cloud_start.main()
+
+        self.assertTrue(spawn.call_args_list[0].args[0][1].endswith('heist_api.py'))
+        self.assertEqual([call.args[0][0] for call in spawn.call_args_list[1:]],
+                         ['nginx', 'bifrost', 'bifrost'])
+        failed_gateway.wait.assert_called()
+
     def test_opt_in_is_bound_to_render_host(self):
         self.assertIsNone(dashboard_origin({}))
         settings = {'CASPY_BIFROST_DASHBOARD_HOST': HOST, 'RENDER_EXTERNAL_HOSTNAME': HOST}

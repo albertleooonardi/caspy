@@ -122,6 +122,13 @@ class Gateway:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         self.trace = threading.local()
 
+    def ready(self):
+        try:
+            with self.opener.open('http://127.0.0.1:8080/health', timeout=0.5) as response:
+                return json.load(response).get('status') == 'ok'
+        except (OSError, ValueError):
+            return False
+
     def evaluation_metadata(self):
         return {
             'actor_requested': '/'.join(route(self.config, 'vk-caspy')[0]),
@@ -412,8 +419,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         nft = self.server.nft
         if self.path == '/health':
-            self.json_response(200, {'status': 'ok', 'mode': 'testnet-nft' if nft and nft.config['chain_id']==84532 else 'local-nft' if nft else 'local-ai', 'minting': bool(nft),
-                'chain_id':nft.config['chain_id'] if nft else None,'commit':os.environ.get('CASPY_RELEASE_SHA') or os.environ.get('RENDER_GIT_COMMIT') or os.environ.get('RAILWAY_GIT_COMMIT_SHA') or None})
+            data = {'status': 'ok', 'mode': 'testnet-nft' if nft and nft.config['chain_id']==84532 else 'local-nft' if nft else 'local-ai', 'minting': bool(nft),
+                'chain_id':nft.config['chain_id'] if nft else None,'commit':os.environ.get('CASPY_RELEASE_SHA') or os.environ.get('RENDER_GIT_COMMIT') or os.environ.get('RAILWAY_GIT_COMMIT_SHA') or None}
+            if os.environ.get('CASPY_CLOUD_SUPERVISED') == 'true':
+                data['ai_gateway_ready'] = self.server.games.gateway.ready()
+            self.json_response(200, data)
             return
         try:
             platform = getattr(self.server, 'platform', None)
@@ -650,12 +660,15 @@ def main():
     store = None
     if environment(ROOT).get('CASPY_NFT_ENABLED') == 'true':
         from nft_game import LocalNFT
+        print('Checking candy chain and voucher signer.', flush=True)
         server.nft = LocalNFT()
+        print('Candy chain and voucher signer ready.', flush=True)
         if settings['production'] and server.nft.config['chain_id'] != 84532:
             raise ValueError('Public NFT deployment requires Base Sepolia; never expose unlocked Anvil wallets.')
         store = ROOT / f"data/nft-games-{server.nft.config['contract'].lower()}-{server.nft.config['deployment_block_hash'][2:14]}.json"
     gateway = Gateway()
     from database import database_url
+    print('Opening the Caspy data stores.', flush=True)
     server.platform = Platform(database_url(environment(ROOT)), gateway.evaluation_metadata())
     if server.nft:
         server.nft.persist_sessions(server.platform.database)
