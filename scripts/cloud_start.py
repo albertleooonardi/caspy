@@ -27,18 +27,26 @@ def signal_child_group(child, sig):
         pass
 
 
-def wait_until_ready(opener, port, label, stopped):
-    for _ in range(120):
+def wait_until_ready(port, label, stopped):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
         if stopped():
             raise RuntimeError(f'{label} stopped during startup.')
-        try:
-            with opener.open(f'http://127.0.0.1:{port}/health', timeout=1) as response:
-                if json.load(response).get('status') == 'ok':
-                    return
-        except (OSError, ValueError):
-            pass
+        if healthy(port):
+            return
         time.sleep(1)
     raise RuntimeError(f'{label} readiness timed out.')
+
+
+LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def healthy(port, timeout=1):
+    try:
+        with LOOPBACK.open(f'http://127.0.0.1:{port}/health', timeout=timeout) as response:
+            return json.load(response).get('status') == 'ok'
+    except (OSError, ValueError):
+        return False
 
 
 def prepare(env, dashboard=None):
@@ -79,40 +87,77 @@ def main():
     prepare(env, dashboard)
     proxy = prepare_proxy(env, dashboard, server_settings(env)['address'][1]) if dashboard else None
     subprocess.run([sys.executable,str(ROOT/'scripts/check_supabase.py')],env=env,check=True)
-    children=[]
+    children={}
     stopping=False
     def stop(*_):
         nonlocal stopping
         stopping=True
-        for child in children:
+        for child in children.values():
             signal_child_group(child, signal.SIGTERM)
     def stopped():
-        return stopping or any(child.poll() is not None for child in children)
+        return stopping or any(child.poll() is not None for name, child in children.items()
+                               if name != 'AI gateway')
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+    gateway_command = ['bifrost','--app-dir',str(ROOT/'data'),'--host','127.0.0.1',
+                       '--port',str(GATEWAY_PORT),'--log-style','json','--log-level','warn']
     try:
-        children.append(subprocess.Popen(['bifrost','--app-dir',str(ROOT/'data'),'--host','127.0.0.1','--port',str(GATEWAY_PORT),'--log-style','json','--log-level','warn'],env=env,start_new_session=True))
-        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        wait_until_ready(opener, GATEWAY_PORT, 'Gateway', stopped)
-        api_env = {**env, 'CASPY_API_HOST': '127.0.0.1', 'PORT': str(CASPY_PORT)} if proxy else env
-        children.append(subprocess.Popen([sys.executable,str(ROOT/'scripts/heist_api.py')],env=api_env,start_new_session=True))
+        api_env = {**env, 'CASPY_CLOUD_SUPERVISED': 'true'}
         if proxy:
-            wait_until_ready(opener, CASPY_PORT, 'Caspy API', stopped)
-            children.append(subprocess.Popen(proxy, env={'PATH': env['PATH']}, start_new_session=True))
-        while not stopping:
-            if any(child.poll() is not None for child in children): raise RuntimeError('A required service exited.')
-            time.sleep(1)
+            api_env.update(CASPY_API_HOST='127.0.0.1', PORT=str(CASPY_PORT))
+        children['Caspy API'] = subprocess.Popen(
+            [sys.executable, str(ROOT/'scripts/heist_api.py')], env=api_env, start_new_session=True)
+        if proxy:
+            wait_until_ready(CASPY_PORT, 'Caspy API', stopped)
+            children['HTTPS proxy'] = subprocess.Popen(
+                proxy, env={'PATH': env['PATH']}, start_new_session=True)
+        while not stopped():
+            print('Starting AI gateway.', flush=True)
+            gateway = children['AI gateway'] = subprocess.Popen(
+                gateway_command, env=env, start_new_session=True)
+            healthy_at = time.monotonic()
+            was_ready = False
+            while not stopped() and gateway.poll() is None:
+                if healthy(GATEWAY_PORT):
+                    healthy_at = time.monotonic()
+                    if not was_ready:
+                        print('AI gateway ready.', flush=True)
+                        was_ready = True
+                if time.monotonic() - healthy_at >= 120:
+                    break
+                time.sleep(5)
+            if stopped():
+                break
+            status = gateway.poll()
+            if status is None:
+                print('AI gateway health timed out. Retrying independently of the API.', flush=True)
+            else:
+                print(f'AI gateway exited with status {status}. Retrying independently of the API.', flush=True)
+            stop_child(gateway)
+            retry_at = time.monotonic() + 15
+            while not stopped() and time.monotonic() < retry_at:
+                time.sleep(1)
+        if not stopping:
+            failed = [name for name, child in children.items()
+                      if name != 'AI gateway' and child.poll() is not None]
+            raise RuntimeError('Required process exited: ' + ', '.join(failed))
     finally:
         stop()
-        for child in children:
-            try: child.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                signal_child_group(child, signal.SIGKILL)
-                child.wait()
+        for child in children.values():
+            stop_child(child)
+
+
+def stop_child(child):
+    signal_child_group(child, signal.SIGTERM)
+    try:
+        child.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        signal_child_group(child, signal.SIGKILL)
+        child.wait()
 
 
 if __name__=='__main__':
     try: main()
     except Exception as error:
         # Provider/DB errors can contain credentials; do not echo their bodies.
-        print(str(error) if isinstance(error,ValueError) and not isinstance(error,json.JSONDecodeError) else 'Cloud startup failed. Check required variables, Supabase and confirmed testnet configuration; details hidden.',file=sys.stderr)
+        print('Cloud supervisor stopped: ' + type(error).__name__ + ' (details hidden).', file=sys.stderr)
         sys.exit(1)
