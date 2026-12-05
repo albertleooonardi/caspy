@@ -15,6 +15,13 @@ class DatabaseError(RuntimeError):
     pass
 
 
+LOCK_TIMEOUT = '30s'
+IDLE_TRANSACTION_TIMEOUT = '60s'
+LOCK_MESSAGE = ('Timed out waiting for a Caspy database lock. Another session is holding it: '
+                "look for application_name 'caspy-api' sessions that are 'idle in transaction' "
+                'in pg_stat_activity and end them with pg_terminate_backend.')
+
+
 def database_url(env):
     value = env.get('SUPABASE_DB_URL', '')
     try:
@@ -129,10 +136,20 @@ class Database:
                 from psycopg import sql
                 connection.execute(sql.SQL('SET LOCAL search_path TO {}, pg_catalog').format(sql.Identifier(self.schema)))
                 connection.execute('SET LOCAL extra_float_digits=3')
-                # Serializes cross-process transactions as well as this process's
-                # RLock, preserving existing quota/read-then-write invariants.
-                connection.execute('SELECT pg_advisory_xact_lock(743029154)')
-                yield Connection(connection)
+                # Never wait forever on a lock. A killed replica can leave its
+                # session idle inside a transaction that still holds the global
+                # advisory lock; without these limits every later boot hangs at
+                # "Opening the Caspy data stores" until the supervisor kills it.
+                # The server also ends this transaction if the client goes away.
+                connection.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+                connection.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{IDLE_TRANSACTION_TIMEOUT}'")
+                try:
+                    # Serializes cross-process transactions as well as this process's
+                    # RLock, preserving existing quota/read-then-write invariants.
+                    connection.execute('SELECT pg_advisory_xact_lock(743029154)')
+                    yield Connection(connection)
+                except psycopg.errors.LockNotAvailable:
+                    raise DatabaseError(LOCK_MESSAGE) from None
         else:
             connection = sqlite3.connect(self.target, timeout=10)
             connection.row_factory = sqlite3.Row

@@ -18,6 +18,10 @@ from hosted_dashboard import CASPY_PORT, GATEWAY_PORT, dashboard_origin, prepare
 from runtime_config import server_settings
 
 
+class SupervisorError(RuntimeError):
+    """Raised only with this module's own fixed messages, which are safe to log."""
+
+
 def signal_child_group(child, sig):
     # The npm gateway launcher spawns a native server. Signal both together,
     # even when the launcher has already exited, so restarts cannot orphan it.
@@ -31,11 +35,11 @@ def wait_until_ready(port, label, stopped):
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if stopped():
-            raise RuntimeError(f'{label} stopped during startup.')
+            raise SupervisorError(f'{label} stopped during startup.')
         if healthy(port):
             return
         time.sleep(1)
-    raise RuntimeError(f'{label} readiness timed out.')
+    raise SupervisorError(f'{label} readiness timed out.')
 
 
 LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -139,7 +143,7 @@ def main():
         if not stopping:
             failed = [name for name, child in children.items()
                       if name != 'AI gateway' and child.poll() is not None]
-            raise RuntimeError('Required process exited: ' + ', '.join(failed))
+            raise SupervisorError('Required process exited: ' + ', '.join(failed))
     finally:
         stop()
         for child in children.values():
@@ -159,5 +163,6 @@ if __name__=='__main__':
     try: main()
     except Exception as error:
         # Provider/DB errors can contain credentials; do not echo their bodies.
-        print('Cloud supervisor stopped: ' + type(error).__name__ + ' (details hidden).', file=sys.stderr)
+        detail = str(error) if isinstance(error, SupervisorError) else type(error).__name__ + ' (details hidden)'
+        print('Cloud supervisor stopped: ' + detail, file=sys.stderr)
         sys.exit(1)
